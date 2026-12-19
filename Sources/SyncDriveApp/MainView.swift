@@ -15,8 +15,8 @@ struct MainView: View {
                 Section("Synchronisierung") {
                     Label("Sync-Aufgaben", systemImage: "arrow.triangle.2.circlepath").tag(Pane.tasks)
                     Label("Aktivität", systemImage: "list.bullet.rectangle").tag(Pane.activity)
-                    Label("Konflikte", systemImage: "exclamationmark.triangle").tag(Pane.conflicts)
-                        .badge(model.conflicts.count)
+                    Label("Konflikte", systemImage: "exclamationmark.triangle")
+                        .badge(model.conflicts.count).tag(Pane.conflicts)
                 }
                 Section("Server") {
                     Label(model.serverURL.isEmpty ? "Server" : (URL(string: model.serverURL)?.host() ?? "Server"), systemImage: "server.rack").tag(Pane.settings)
