@@ -24,7 +24,9 @@ enum Paths {
         return u
     }
     static var config: URL { support.appendingPathComponent("config.json") }
-    static func base(_ id: UUID) -> URL { support.appendingPathComponent("base-\(id.uuidString).json") }
+    static var conflicts: URL { support.appendingPathComponent("conflicts.json") }
+    static func base(_ id: UUID) -> URL { support.appendingPathComponent("base-\(id.uuidString).sqlite") }
+    static func legacyBase(_ id: UUID) -> URL { support.appendingPathComponent("base-\(id.uuidString).json") }
 }
 
 enum Keychain {
@@ -45,28 +47,13 @@ enum Keychain {
     static func delete(account: String) { SecItemDelete(query(account) as CFDictionary) }
 }
 
-/// Letzter gemeinsamer Stand als JSON-Datei. Schreibt gebündelt, nicht bei jeder Datei.
-final class JSONBaseStore: BaseStore, @unchecked Sendable {
-    private let url: URL
-    private let lock = NSLock()
-    private var map: [String: FileState]
-    private var scheduled = false
-
-    init(url: URL) {
-        self.url = url
-        map = (try? JSONDecoder().decode([String: FileState].self, from: Data(contentsOf: url))) ?? [:]
+/// Öffnet den SQLite-Speicher einer Aufgabe und übernimmt dabei einmalig den alten JSON-Stand.
+func openBaseStore(for id: UUID) throws -> SQLiteBaseStore {
+    let store = try SQLiteBaseStore(url: Paths.base(id))
+    let legacy = Paths.legacyBase(id)
+    if let data = try? Data(contentsOf: legacy), let old = try? JSONDecoder().decode([String: FileState].self, from: data) {
+        try store.importIfEmpty(old)
+        try? FileManager.default.removeItem(at: legacy)
     }
-    func all() throws -> [String: FileState] { lock.lock(); defer { lock.unlock() }; return map }
-    func set(_ path: String, _ state: FileState?) throws {
-        lock.lock(); map[path] = state
-        let need = !scheduled; scheduled = true
-        lock.unlock()
-        if need { DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { [self] in flush() } }
-    }
-    func flush() {
-        lock.lock(); scheduled = false
-        let data = try? JSONEncoder().encode(map)
-        lock.unlock()
-        if let data { try? data.write(to: url, options: .atomic) }
-    }
+    return store
 }

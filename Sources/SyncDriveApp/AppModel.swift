@@ -19,8 +19,8 @@ struct ActivityEntry: Identifiable {
     var isError = false
 }
 
-struct ConflictEntry: Identifiable {
-    let id = UUID()
+struct ConflictEntry: Identifiable, Codable {
+    var id = UUID()
     let date: Date
     let task: String
     let original: URL
@@ -57,6 +57,9 @@ final class AppModel {
         if demo { loadDemo(); return }
         if let d = try? Data(contentsOf: Paths.config), let c = try? JSONDecoder().decode(StoredConfig.self, from: d) {
             serverURL = c.serverURL; deviceName = c.deviceName; tasks = c.tasks
+        }
+        if let d = try? Data(contentsOf: Paths.conflicts), let c = try? JSONDecoder().decode([ConflictEntry].self, from: d) {
+            conflicts = c
         }
         if !serverURL.isEmpty, let t = Keychain.load(account: serverURL) { token = t; connected = true }
         startLoop()
@@ -108,13 +111,21 @@ final class AppModel {
     func add(_ t: SyncTaskConfig) { tasks.append(t); save(); Task { await sync(t) } }
     func remove(_ t: SyncTaskConfig) {
         tasks.removeAll { $0.id == t.id }; status[t.id] = nil
-        try? FileManager.default.removeItem(at: Paths.base(t.id)); save()
+        for ext in ["sqlite", "sqlite-wal", "sqlite-shm"] {
+            try? FileManager.default.removeItem(at: Paths.base(t.id).deletingPathExtension().appendingPathExtension(ext))
+        }
+        conflicts.removeAll { $0.task == t.name }; saveConflicts(); save()
     }
 
     func save() {
         guard !demo else { return }
         let c = StoredConfig(serverURL: serverURL, deviceName: deviceName, tasks: tasks)
         try? JSONEncoder().encode(c).write(to: Paths.config, options: .atomic)
+    }
+
+    func saveConflicts() {
+        guard !demo else { return }
+        try? JSONEncoder().encode(conflicts).write(to: Paths.conflicts, options: .atomic)
     }
 
     // MARK: Sync
@@ -143,14 +154,18 @@ final class AppModel {
         var st = status[t.id] ?? TaskStatus()
         st.state = .syncing; status[t.id] = st
 
-        let store = JSONBaseStore(url: Paths.base(t.id))
+        let store: SQLiteBaseStore
+        do { store = try openBaseStore(for: t.id) } catch {
+            st.state = .error("Speicher nicht lesbar: \(error)"); status[t.id] = st
+            note(t, "Der Sync-Stand ist nicht lesbar: \(error)", error: true)
+            return
+        }
         let engine = SyncEngine(
             root: URL(fileURLWithPath: t.folder),
             remote: HTTPRemote(baseURL: base, share: t.share, token: token),
             base: store, mode: t.mode, scanner: LocalScanner(ignore: t.ignore), deleteLimit: deleteLimit)
         do {
             let r = try await engine.run()
-            store.flush()
             log(t, r)
             st.lastSync = Date()
             if !r.failures.isEmpty {
@@ -197,9 +212,10 @@ final class AppModel {
                                            copy: r.conflictCopies[p].map { root.appendingPathComponent($0) }), at: 0)
         }
         for (p, why) in r.failures { note(t, "Fehlgeschlagen: \(p) (\(why))", error: true) }
+        if !r.conflicts.isEmpty { saveConflicts() }
     }
 
-    func resolve(_ c: ConflictEntry) { conflicts.removeAll { $0.id == c.id } }
+    func resolve(_ c: ConflictEntry) { conflicts.removeAll { $0.id == c.id }; saveConflicts() }
 
     // MARK: Demo für Vorschau
 
