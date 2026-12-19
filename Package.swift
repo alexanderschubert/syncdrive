@@ -9,6 +9,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "SyncCore"),
+        .executableTarget(name: "SyncDriveApp", dependencies: ["SyncCore"]),
         .testTarget(name: "SyncCoreTests", dependencies: ["SyncCore"]),
     ]
 )

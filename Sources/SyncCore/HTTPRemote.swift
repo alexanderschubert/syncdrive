@@ -20,6 +20,14 @@ public struct HTTPRemote: RemoteStore {
         return try JSONDecoder().decode([String: String].self, from: data)["token"] ?? ""
     }
 
+    public static func listShares(baseURL: URL, token: String, session: URLSession = .shared) async throws -> [String] {
+        var req = URLRequest(url: baseURL.appendingPathComponent("v1/shares"))
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (data, resp) = try await session.data(for: req)
+        try check(resp)
+        return try JSONDecoder().decode([String: [String]].self, from: data)["shares"] ?? []
+    }
+
     private struct ChangesResponse: Decodable { var changes: [Change] }
     private struct Change: Decodable { var path: String; var hash: String?; var size: Int64?; var deleted: Bool? }
 

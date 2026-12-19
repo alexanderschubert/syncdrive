@@ -6,6 +6,8 @@ public struct SyncReport: Equatable, Sendable {
     public var deletedLocal: [String] = []
     public var deletedRemote: [String] = []
     public var conflicts: [String] = []
+    /// Originalpfad -> Pfad der gesicherten Mac-Version
+    public var conflictCopies: [String: String] = [:]
     public var failures: [String: String] = [:]
     public init() {}
 }
@@ -89,7 +91,7 @@ public actor SyncEngine {
             let st = try await remote.upload(copy, from: url(copy), expecting: nil)
             try await fetch(p, expected: remoteList[p]!)
             try base.set(copy, st); try base.set(p, remoteList[p])
-            report.conflicts.append(p)
+            report.conflicts.append(p); report.conflictCopies[p] = copy
         }
     }
 
