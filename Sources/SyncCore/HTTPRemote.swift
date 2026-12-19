@@ -1,0 +1,80 @@
+import Foundation
+
+/// Sprich die SyncDrive-API (siehe docs/API.md).
+public struct HTTPRemote: RemoteStore {
+    public let baseURL: URL
+    public let share: String
+    public let token: String
+    let session: URLSession
+
+    public init(baseURL: URL, share: String, token: String, session: URLSession = .shared) {
+        self.baseURL = baseURL; self.share = share; self.token = token; self.session = session
+    }
+
+    public static func register(baseURL: URL, invite: String, deviceName: String, session: URLSession = .shared) async throws -> String {
+        var req = URLRequest(url: baseURL.appendingPathComponent("v1/devices"))
+        req.httpMethod = "POST"
+        req.httpBody = try JSONEncoder().encode(["invite": invite, "name": deviceName])
+        let (data, resp) = try await session.data(for: req)
+        try check(resp)
+        return try JSONDecoder().decode([String: String].self, from: data)["token"] ?? ""
+    }
+
+    private struct ChangesResponse: Decodable { var changes: [Change] }
+    private struct Change: Decodable { var path: String; var hash: String?; var size: Int64?; var deleted: Bool? }
+
+    private func request(_ rel: String, method: String = "GET") -> URLRequest {
+        var req = URLRequest(url: URL(string: baseURL.absoluteString.trimmingSuffix("/") + rel)!)
+        req.httpMethod = method
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return req
+    }
+
+    private func filePath(_ p: String) -> String {
+        let enc = p.split(separator: "/", omittingEmptySubsequences: false).map {
+            String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0)
+        }
+        return "/v1/shares/\(share)/files/" + enc.joined(separator: "/")
+    }
+
+    static func check(_ resp: URLResponse) throws {
+        guard let h = resp as? HTTPURLResponse else { throw SyncError.http(0) }
+        if h.statusCode == 412 { throw SyncError.preconditionFailed }
+        guard (200..<300).contains(h.statusCode) else { throw SyncError.http(h.statusCode) }
+    }
+
+    public func list() async throws -> [String: FileState] {
+        let (data, resp) = try await session.data(for: request("/v1/shares/\(share)/changes?since=0"))
+        try Self.check(resp)
+        var out: [String: FileState] = [:]
+        for c in try JSONDecoder().decode(ChangesResponse.self, from: data).changes where c.deleted != true {
+            out[c.path] = FileState(hash: c.hash ?? "", size: c.size ?? 0)
+        }
+        return out
+    }
+
+    public func download(_ path: String, to url: URL) async throws {
+        let (tmp, resp) = try await session.download(for: request(filePath(path)))
+        try Self.check(resp)
+        try? FileManager.default.removeItem(at: url)
+        try FileManager.default.moveItem(at: tmp, to: url)
+    }
+
+    public func upload(_ path: String, from url: URL, expecting: String?) async throws -> FileState {
+        var req = request(filePath(path), method: "PUT")
+        req.setValue(expecting ?? "none", forHTTPHeaderField: "If-Match")
+        let (data, resp) = try await session.upload(for: req, fromFile: url)
+        try Self.check(resp)
+        let c = try JSONDecoder().decode(Change.self, from: data)
+        return FileState(hash: c.hash ?? "", size: c.size ?? 0)
+    }
+
+    public func delete(_ path: String) async throws {
+        let (_, resp) = try await session.data(for: request(filePath(path), method: "DELETE"))
+        try Self.check(resp)
+    }
+}
+
+private extension String {
+    func trimmingSuffix(_ s: String) -> String { hasSuffix(s) ? String(dropLast(s.count)) : self }
+}
