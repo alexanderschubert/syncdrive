@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -132,5 +133,41 @@ func TestDeleteMovesToTrash(t *testing.T) {
 	json.NewDecoder(res.Body).Decode(&out)
 	if len(out.Changes) != 1 || !out.Changes[0].Deleted {
 		t.Fatalf("%+v", out)
+	}
+}
+
+func TestReconcileAfterRestart(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "bleibt.txt"), []byte("1"), 0o644)
+	os.WriteFile(filepath.Join(root, "geht.txt"), []byte("2"), 0o644)
+	store := NewMemStore()
+	if _, err := New(Config{Invite: "x", Shares: map[string]string{"s": root}, Store: store}); err != nil {
+		t.Fatal(err)
+	}
+	cur1, _, _ := store.Changes(context.Background(), "s", 0)
+	// "Neustart": zwischenzeitlich wurde außerhalb der App eine Datei gelöscht und eine geändert/neu angelegt
+	os.Remove(filepath.Join(root, "geht.txt"))
+	os.WriteFile(filepath.Join(root, "neu.txt"), []byte("3"), 0o644)
+	if _, err := New(Config{Invite: "x", Shares: map[string]string{"s": root}, Store: store}); err != nil {
+		t.Fatal(err)
+	}
+	_, ch, _ := store.Changes(context.Background(), "s", cur1)
+	got := map[string]bool{}
+	for _, c := range ch {
+		got[c.Path] = c.Deleted
+	}
+	if len(got) != 2 || got["neu.txt"] != false || got["geht.txt"] != true {
+		t.Fatalf("unerwartet: %+v", got)
+	}
+	if _, ok := got["bleibt.txt"]; ok {
+		t.Fatal("unveränderte Datei wurde neu eingetragen")
+	}
+}
+
+func TestHealthz(t *testing.T) {
+	ts, _, _ := setup(t)
+	res, err := http.Get(ts.URL + "/healthz")
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("healthz: %v %v", err, res)
 	}
 }

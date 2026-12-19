@@ -1,0 +1,106 @@
+# =============================================================
+# SyncDrive-Server – Image bauen, ausprobieren und veröffentlichen
+# =============================================================
+# Läuft bei jedem Push auf main und dev, bei Versions-Tags (v1.2.3) und auf Knopfdruck.
+# Bei Pull Requests wird nur gebaut und ausprobiert, nichts veröffentlicht.
+#
+#   ghcr.io/<konto>/<repo>:latest        Stand von main
+#   ghcr.io/<konto>/<repo>:dev           Stand von dev (zum Ausprobieren auf dem NAS)
+#   ghcr.io/<konto>/<repo>:1.2.3         Versions-Tag v1.2.3
+#   ghcr.io/<konto>/<repo>:sha-abc1234   jeder einzelne Stand
+# =============================================================
+name: Image
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+    tags:
+      - 'v*'
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'Sources/**'
+      - 'Tests/**'
+  pull_request:
+    paths:
+      - 'server/**'
+      - '.github/workflows/image.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Quelltext holen
+        uses: actions/checkout@v5
+
+      # ghcr.io verlangt Kleinbuchstaben
+      - name: Namen des Images festlegen
+        run: echo "BILD=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - name: Buildx einrichten
+        uses: docker/setup-buildx-action@v3
+
+      - name: Tags und Beschriftungen bestimmen
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.BILD }}
+          flavor: |
+            latest=false
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+          labels: |
+            org.opencontainers.image.title=SyncDrive
+            org.opencontainers.image.description=Ordner-Sync für Unraid: Server mit eingebauter PostgreSQL.
+
+      # Erst lokal bauen und ausprobieren. Veröffentlicht wird nur, was den Probelauf besteht.
+      - name: Bauen
+        uses: docker/build-push-action@v6
+        with:
+          context: server
+          platforms: linux/amd64
+          load: true
+          tags: syncdrive-server:probe
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Frischer Start, Anmelden, Neustart, Sicherung → Löschen → Wiederherstellung,
+      # Datenbank von außen nicht erreichbar, Aktualisierung PostgreSQL 18 → 19, Fehlermeldungen.
+      - name: Probelauf
+        run: ./server/test/probe.sh syncdrive-server:probe
+
+      - name: An der Registry anmelden
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Alle Schichten liegen schon im Zwischenspeicher – dieser Schritt baut nichts neu, er schiebt nur.
+      - name: Veröffentlichen
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: server
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha

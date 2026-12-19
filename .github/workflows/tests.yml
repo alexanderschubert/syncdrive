@@ -1,0 +1,64 @@
+# =============================================================
+# SyncDrive – Tests
+# =============================================================
+# Läuft bei jedem Pull Request und jedem Stand auf main und dev:
+#   server: go vet und go test, inklusive PostgreSQL-Ablage gegen eine echte Datenbank
+#   mac:    swift test (Sync-Planer, Engine, SQLite-Speicher)
+# =============================================================
+name: Tests
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test" --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+      - name: Prüfen
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+      - name: Tests
+        env:
+          SD_TEST_PG: postgres://test:test@localhost:5432/test?sslmode=disable
+        run: go test ./...
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tests
+        run: swift test

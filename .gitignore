@@ -6,3 +6,5 @@ xcuserdata/
 DerivedData/
 server/syncdrive-server
 build/
+server/syncdrive-server
+backups/

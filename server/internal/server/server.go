@@ -2,12 +2,13 @@
 package server
 
 import (
-	"crypto/rand"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -17,52 +18,51 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
 type Config struct {
 	Invite string            // Einladungscode zum Registrieren von Geräten
 	Shares map[string]string // Name -> Verzeichnis
-}
-
-// Change ist ein Eintrag im Änderungsprotokoll einer Freigabe.
-type Change struct {
-	Seq     int64  `json:"seq"`
-	Path    string `json:"path"`
-	Hash    string `json:"hash,omitempty"`
-	Size    int64  `json:"size,omitempty"`
-	Deleted bool   `json:"deleted,omitempty"`
+	Store  Store             // nil = Speicher (nur für Tests und Entwicklung)
 }
 
 type share struct {
 	name, root string
-	mu         sync.Mutex
-	seq        int64
-	latest     map[string]Change // letzter Eintrag je Pfad
 }
 
 type Server struct {
 	cfg    Config
-	mu     sync.Mutex
-	tokens map[string]string // Token -> Gerätename
+	store  Store
 	shares map[string]*share
 }
 
 func New(cfg Config) (*Server, error) {
-	s := &Server{cfg: cfg, tokens: map[string]string{}, shares: map[string]*share{}}
+	if cfg.Store == nil {
+		cfg.Store = NewMemStore()
+	}
+	s := &Server{cfg: cfg, store: cfg.Store, shares: map[string]*share{}}
 	for name, root := range cfg.Shares {
-		sh := &share{name: name, root: root, latest: map[string]Change{}}
-		if err := sh.scan(); err != nil {
-			return nil, err
+		sh := &share{name: name, root: root}
+		if err := s.reconcile(context.Background(), sh); err != nil {
+			return nil, fmt.Errorf("Freigabe %s: %w", name, err)
 		}
 		s.shares[name] = sh
 	}
 	return s, nil
 }
 
-func (sh *share) scan() error {
-	return filepath.WalkDir(sh.root, func(p string, d fs.DirEntry, err error) error {
+const trashDir = ".syncdrive-trash"
+
+// reconcile gleicht das Dateisystem mit dem Änderungsprotokoll ab: neue oder geänderte Dateien
+// (anderer Zeitstempel oder andere Größe) werden eingetragen, verschwundene als gelöscht.
+// Unveränderte Dateien werden nicht neu gelesen, das hält Neustarts bei großen Freigaben schnell.
+func (s *Server) reconcile(ctx context.Context, sh *share) error {
+	known, err := s.store.Known(ctx, sh.name)
+	if err != nil {
+		return err
+	}
+	err = filepath.WalkDir(sh.root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -76,24 +76,35 @@ func (sh *share) scan() error {
 			return nil
 		}
 		rel, _ := filepath.Rel(sh.root, p)
+		rel = filepath.ToSlash(rel)
+		st, err := d.Info()
+		if err != nil {
+			return err
+		}
+		k, ok := known[rel]
+		delete(known, rel)
+		if ok && k.Size == st.Size() && k.MtimeNs == st.ModTime().UnixNano() {
+			return nil
+		}
 		h, size, err := hashFile(p)
 		if err != nil {
 			return err
 		}
-		sh.record(filepath.ToSlash(rel), h, size, false)
-		return nil
+		if ok && k.Hash == h {
+			return nil
+		}
+		_, err = s.store.Record(ctx, sh.name, File{Path: rel, Hash: h, Size: size, MtimeNs: st.ModTime().UnixNano()})
+		return err
 	})
-}
-
-const trashDir = ".syncdrive-trash"
-
-func (sh *share) record(p, hash string, size int64, deleted bool) Change {
-	sh.mu.Lock()
-	defer sh.mu.Unlock()
-	sh.seq++
-	c := Change{Seq: sh.seq, Path: p, Hash: hash, Size: size, Deleted: deleted}
-	sh.latest[p] = c
-	return c
+	if err != nil {
+		return err
+	}
+	for p := range known { // in der Datenbank, aber nicht mehr auf der Platte
+		if _, err := s.store.Record(ctx, sh.name, File{Path: p, Deleted: true}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func hashFile(p string) (string, int64, error) {
@@ -109,6 +120,7 @@ func hashFile(p string) (string, int64, error) {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("POST /v1/devices", s.register)
 	mux.HandleFunc("GET /v1/shares", s.auth(s.listShares))
 	mux.HandleFunc("GET /v1/shares/{id}/changes", s.auth(s.changes))
@@ -121,9 +133,11 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		s.mu.Lock()
-		_, ok := s.tokens[tok]
-		s.mu.Unlock()
+		ok, err := s.store.CheckToken(r.Context(), tok)
+		if err != nil {
+			http.Error(w, "Datenbankfehler", http.StatusInternalServerError)
+			return
+		}
 		if tok == "" || !ok {
 			http.Error(w, "nicht angemeldet", http.StatusUnauthorized)
 			return
@@ -142,12 +156,11 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "falscher Einladungscode", http.StatusForbidden)
 		return
 	}
-	b := make([]byte, 32)
-	_, _ = rand.Read(b)
-	tok := hex.EncodeToString(b)
-	s.mu.Lock()
-	s.tokens[tok] = req.Name
-	s.mu.Unlock()
+	tok, err := s.store.Register(r.Context(), req.Name)
+	if err != nil {
+		http.Error(w, "Datenbankfehler", http.StatusInternalServerError)
+		return
+	}
 	writeJSON(w, map[string]string{"token": tok})
 }
 
@@ -167,15 +180,11 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
-	sh.mu.Lock()
-	out := []Change{}
-	for _, c := range sh.latest {
-		if c.Seq > since {
-			out = append(out, c)
-		}
+	cur, out, err := s.store.Changes(r.Context(), sh.name, since)
+	if err != nil {
+		http.Error(w, "Datenbankfehler", http.StatusInternalServerError)
+		return
 	}
-	cur := sh.seq
-	sh.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
 	writeJSON(w, map[string]any{"seq": cur, "changes": out})
 }
@@ -268,7 +277,16 @@ func (s *Server) putFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, sh.record(clean, hex.EncodeToString(h.Sum(nil)), n, false))
+	var mtime int64
+	if st, err := os.Stat(abs); err == nil {
+		mtime = st.ModTime().UnixNano()
+	}
+	c, err := s.store.Record(r.Context(), sh.name, File{Path: clean, Hash: hex.EncodeToString(h.Sum(nil)), Size: n, MtimeNs: mtime})
+	if err != nil {
+		http.Error(w, "Datenbankfehler", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, c)
 }
 
 func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request) {
@@ -288,7 +306,22 @@ func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, sh.record(clean, "", 0, true))
+	c, err := s.store.Record(r.Context(), sh.name, File{Path: clean, Deleted: true})
+	if err != nil {
+		http.Error(w, "Datenbankfehler", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, c)
+}
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	if err := s.store.Ping(ctx); err != nil {
+		http.Error(w, "Datenbank nicht erreichbar", http.StatusServiceUnavailable)
+		return
+	}
+	_, _ = io.WriteString(w, "ok\n")
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
