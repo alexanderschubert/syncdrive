@@ -1,0 +1,136 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func setup(t *testing.T) (*httptest.Server, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "alt.txt"), []byte("alt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{Invite: "geheim", Shares: map[string]string{"doku": root}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	res, _ := http.Post(ts.URL+"/v1/devices", "application/json", strings.NewReader(`{"invite":"geheim","name":"mac"}`))
+	var out struct{ Token string }
+	json.NewDecoder(res.Body).Decode(&out)
+	if out.Token == "" {
+		t.Fatal("kein Token")
+	}
+	return ts, out.Token, root
+}
+
+func do(t *testing.T, method, url, tok, body string, hdr ...string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(method, url, strings.NewReader(body))
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func TestRegisterRejectsWrongInvite(t *testing.T) {
+	ts, _, _ := setup(t)
+	res, _ := http.Post(ts.URL+"/v1/devices", "application/json", strings.NewReader(`{"invite":"falsch"}`))
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("Status %d", res.StatusCode)
+	}
+}
+
+func TestAuthRequired(t *testing.T) {
+	ts, _, _ := setup(t)
+	if res := do(t, "GET", ts.URL+"/v1/shares", "", ""); res.StatusCode != 401 {
+		t.Fatalf("Status %d", res.StatusCode)
+	}
+}
+
+func TestInitialScanAndChanges(t *testing.T) {
+	ts, tok, _ := setup(t)
+	res := do(t, "GET", ts.URL+"/v1/shares/doku/changes?since=0", tok, "")
+	var out struct {
+		Seq     int64
+		Changes []Change
+	}
+	json.NewDecoder(res.Body).Decode(&out)
+	if len(out.Changes) != 1 || out.Changes[0].Path != "alt.txt" {
+		t.Fatalf("%+v", out)
+	}
+	if res := do(t, "PUT", ts.URL+"/v1/shares/doku/files/neu/a.txt", tok, "hallo"); res.StatusCode != 200 {
+		t.Fatalf("PUT %d", res.StatusCode)
+	}
+	res = do(t, "GET", ts.URL+"/v1/shares/doku/changes?since="+itoa(out.Seq), tok, "")
+	json.NewDecoder(res.Body).Decode(&out)
+	if len(out.Changes) != 1 || out.Changes[0].Path != "neu/a.txt" {
+		t.Fatalf("%+v", out)
+	}
+}
+
+func itoa(n int64) string { b, _ := json.Marshal(n); return string(b) }
+
+func TestPutIfMatchConflict(t *testing.T) {
+	ts, tok, _ := setup(t)
+	u := ts.URL + "/v1/shares/doku/files/alt.txt"
+	if res := do(t, "PUT", u, tok, "x", "If-Match", "falscherhash"); res.StatusCode != 412 {
+		t.Fatalf("Status %d", res.StatusCode)
+	}
+	if res := do(t, "PUT", u, tok, "x", "If-Match", "none"); res.StatusCode != 412 {
+		t.Fatalf("Status %d", res.StatusCode)
+	}
+}
+
+func TestPathTraversalRejected(t *testing.T) {
+	ts, tok, root := setup(t)
+	for _, p := range []string{"../x.txt", "a/../../x.txt", ".syncdrive-trash/x"} {
+		res := do(t, "PUT", ts.URL+"/v1/shares/doku/files/"+p, tok, "böse")
+		if res.StatusCode == 200 {
+			t.Fatalf("%q wurde akzeptiert", p)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(root), "x.txt")); err == nil {
+		t.Fatal("Datei außerhalb der Freigabe angelegt")
+	}
+}
+
+func TestDeleteMovesToTrash(t *testing.T) {
+	ts, tok, root := setup(t)
+	if res := do(t, "DELETE", ts.URL+"/v1/shares/doku/files/alt.txt", tok, ""); res.StatusCode != 200 {
+		t.Fatalf("Status %d", res.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(root, "alt.txt")); err == nil {
+		t.Fatal("Datei noch da")
+	}
+	found := false
+	filepath.WalkDir(filepath.Join(root, trashDir), func(p string, d os.DirEntry, _ error) error {
+		if d != nil && d.Name() == "alt.txt" {
+			found = true
+		}
+		return nil
+	})
+	if !found {
+		t.Fatal("nicht im Papierkorb")
+	}
+	res := do(t, "GET", ts.URL+"/v1/shares/doku/changes?since=0", tok, "")
+	var out struct{ Changes []Change }
+	json.NewDecoder(res.Body).Decode(&out)
+	if len(out.Changes) != 1 || !out.Changes[0].Deleted {
+		t.Fatalf("%+v", out)
+	}
+}
