@@ -28,7 +28,7 @@ public struct HTTPRemote: RemoteStore {
         return try JSONDecoder().decode([String: [String]].self, from: data)["shares"] ?? []
     }
 
-    private struct ChangesResponse: Decodable { var changes: [Change] }
+    private struct ChangesResponse: Decodable { var seq: Int64; var changes: [Change] }
     private struct Change: Decodable { var path: String; var hash: String?; var size: Int64?; var deleted: Bool? }
 
     private func request(_ rel: String, method: String = "GET") -> URLRequest {
@@ -51,14 +51,27 @@ public struct HTTPRemote: RemoteStore {
         guard (200..<300).contains(h.statusCode) else { throw SyncError.http(h.statusCode) }
     }
 
-    public func list() async throws -> [String: FileState] {
-        let (data, resp) = try await session.data(for: request("/v1/shares/\(share)/changes?since=0"))
+    private func fetchChanges(since: Int64) async throws -> ChangesResponse {
+        let (data, resp) = try await session.data(for: request("/v1/shares/\(share)/changes?since=\(since)"))
         try Self.check(resp)
+        return try JSONDecoder().decode(ChangesResponse.self, from: data)
+    }
+
+    public func snapshot() async throws -> RemoteSnapshot {
+        let r = try await fetchChanges(since: 0)
         var out: [String: FileState] = [:]
-        for c in try JSONDecoder().decode(ChangesResponse.self, from: data).changes where c.deleted != true {
-            out[c.path] = FileState(hash: c.hash ?? "", size: c.size ?? 0)
+        for c in r.changes where c.deleted != true { out[c.path] = FileState(hash: c.hash ?? "", size: c.size ?? 0) }
+        return RemoteSnapshot(seq: r.seq, files: out)
+    }
+
+    public func changes(since: Int64) async throws -> RemoteDelta {
+        let r = try await fetchChanges(since: since)
+        var changed: [String: FileState] = [:]
+        var deleted: Set<String> = []
+        for c in r.changes {
+            if c.deleted == true { deleted.insert(c.path) } else { changed[c.path] = FileState(hash: c.hash ?? "", size: c.size ?? 0) }
         }
-        return out
+        return RemoteDelta(seq: r.seq, changed: changed, deleted: deleted)
     }
 
     public func download(_ path: String, to url: URL) async throws {

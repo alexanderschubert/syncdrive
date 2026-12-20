@@ -9,6 +9,8 @@ public struct SyncReport: Equatable, Sendable {
     /// Originalpfad -> Pfad der gesicherten Mac-Version
     public var conflictCopies: [String: String] = [:]
     public var failures: [String: String] = [:]
+    /// true, wenn nur die Änderungen seit dem letzten Lauf geholt wurden (nicht die ganze Dateiliste)
+    public var incremental = false
     public init() {}
 }
 
@@ -28,13 +30,16 @@ public actor SyncEngine {
     private let deleteLimit: Int
     private let trash: @Sendable (URL) throws -> Void
     private let now: @Sendable () -> Date
+    private let fullEvery: TimeInterval
 
     public init(
         root: URL, remote: RemoteStore, base: BaseStore, mode: SyncMode = .twoWay,
         scanner: LocalScanner = LocalScanner(), deleteLimit: Int = 50,
         trash: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) },
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        fullEvery: TimeInterval = 3600
     ) {
+        self.fullEvery = fullEvery
         self.root = root.realPath; self.remote = remote; self.base = base
         self.mode = mode; self.scanner = scanner; self.deleteLimit = deleteLimit
         self.trash = trash; self.now = now
@@ -42,10 +47,31 @@ public actor SyncEngine {
 
     private func url(_ p: String) -> URL { root.appendingPathComponent(p) }
 
+    /// Stand der Gegenstelle: meist nur die Änderungen seit dem letzten Lauf (über die Änderungsnummer des Servers),
+    /// sonst – beim ersten Lauf, einmal pro Stunde als Sicherheitsnetz, oder wenn der Server zurückgesetzt wurde – die ganze Liste.
+    private func remoteState(base baseMap: [String: FileState]) async throws -> (files: [String: FileState], seq: Int64, incremental: Bool, full: Bool) {
+        let cursor = try base.meta("cursor")   // nil = noch nie abgeglichen; 0 ist ein gültiger Stand (leere Freigabe)
+        let lastFull = try base.meta("lastFull") ?? 0
+        let due = now().timeIntervalSince1970 - Double(lastFull) >= fullEvery
+        if let cursor, !due {
+            let d = try await remote.changes(since: cursor)
+            if d.seq >= cursor {
+                var files = baseMap
+                for p in d.deleted { files[p] = nil }
+                for (p, st) in d.changed { files[p] = st }
+                return (files, d.seq, true, false)
+            }
+            // Der Server steht niedriger als unser Stand (z. B. Datenbank zurückgespielt): ganz neu abgleichen
+        }
+        let snap = try await remote.snapshot()
+        return (snap.files, snap.seq, false, true)
+    }
+
     public func run() async throws -> SyncReport {
         let local = try scanner.scan(root: root)
-        let remoteList = try await remote.list()
         let baseMap = try base.all()
+        let state = try await remoteState(base: baseMap)
+        let remoteList = state.files
         let actions = SyncPlanner.plan(local: local, remote: remoteList, base: baseMap, mode: mode)
 
         let deletes = actions.filter {
@@ -56,9 +82,15 @@ public actor SyncEngine {
         if deletes > deleteLimit { throw SyncError.massDeletion(count: deletes) }
 
         var report = SyncReport()
+        report.incremental = state.incremental
         for action in actions {
             do { try await perform(action, local: local, remote: remoteList, report: &report) }
             catch { report.failures[path(of: action)] = String(describing: error) }
+        }
+        // Die Nummer nur weiterschieben, wenn alles geklappt hat – sonst holt der nächste Lauf die Änderungen erneut.
+        if report.failures.isEmpty {
+            try base.setMeta("cursor", state.seq)
+            if state.full { try base.setMeta("lastFull", Int64(now().timeIntervalSince1970)) }
         }
         return report
     }

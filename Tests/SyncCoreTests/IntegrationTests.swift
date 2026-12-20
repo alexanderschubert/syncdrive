@@ -19,7 +19,8 @@ import Foundation
         try "hallo äöü".write(to: root.appendingPathComponent("Ordner mit Leerzeichen/datei #1.txt"), atomically: true, encoding: .utf8)
         let r1 = try await e.run()
         #expect(r1.failures.isEmpty); #expect(r1.uploaded == ["Ordner mit Leerzeichen/datei #1.txt"])
-        #expect(try await e.run() == SyncReport())
+        let r1b = try await e.run()
+        #expect(r1b.isIdle); #expect(r1b.incremental)   // zweiter Lauf holt nur Änderungen
 
         let root2 = FileManager.default.temporaryDirectory.appendingPathComponent("sd-int2-\(UUID().uuidString)")
         let e2 = SyncEngine(root: root2, remote: remote, base: MemoryBaseStore())

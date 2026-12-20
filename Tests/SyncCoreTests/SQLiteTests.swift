@@ -16,6 +16,13 @@ private func tmpFile() -> URL {
         #expect(try s.all() == ["a/ü ö.txt": FileState(hash: "h3", size: 7)])
     }
 
+    @Test func metaSurvivesReopen() throws {
+        let u = tmpFile()
+        do { let s = try SQLiteBaseStore(url: u); try s.setMeta("cursor", 42); try s.setMeta("cursor", 43) }
+        let s2 = try SQLiteBaseStore(url: u)
+        #expect(try s2.meta("cursor") == 43); #expect(try s2.meta("fehlt") == nil)
+    }
+
     @Test func survivesReopen() throws {
         let u = tmpFile()
         do { let s = try SQLiteBaseStore(url: u); try s.set("x", FileState(hash: "h", size: 1)) }
@@ -44,7 +51,7 @@ private func tmpFile() -> URL {
         let r1 = try await engine().run()
         #expect(r1.uploaded == ["a.txt"]); #expect(r1.downloaded == ["b.txt"])
         let r2 = try await engine().run()          // "Neustart"
-        #expect(r2 == SyncReport())
+        #expect(r2.isIdle)
 
         // Löschen nach Neustart wird als Löschung erkannt, nicht als Neuanlage
         try FileManager.default.removeItem(at: root.appendingPathComponent("a.txt"))

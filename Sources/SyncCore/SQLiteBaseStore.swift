@@ -19,6 +19,7 @@ public final class SQLiteBaseStore: BaseStore, @unchecked Sendable {
         try exec("PRAGMA journal_mode=WAL")
         try exec("PRAGMA synchronous=NORMAL")
         try exec("CREATE TABLE IF NOT EXISTS base(path TEXT PRIMARY KEY NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL)")
+        try exec("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL)")
     }
 
     deinit { sqlite3_close(db) }
@@ -65,6 +66,29 @@ public final class SQLiteBaseStore: BaseStore, @unchecked Sendable {
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw StoreError(description: String(cString: sqlite3_errmsg(db)))
         }
+    }
+
+    public func meta(_ key: String) throws -> Int64? {
+        lock.lock(); defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key = ?1", -1, &stmt, nil) == SQLITE_OK else {
+            throw StoreError(description: String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, key, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        return sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : nil
+    }
+
+    public func setMeta(_ key: String, _ value: Int64) throws {
+        lock.lock(); defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)", -1, &stmt, nil) == SQLITE_OK else {
+            throw StoreError(description: String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, key, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        sqlite3_bind_int64(stmt, 2, value)
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw StoreError(description: String(cString: sqlite3_errmsg(db))) }
     }
 
     /// Einmalige Übernahme aus dem alten JSON-Format.
