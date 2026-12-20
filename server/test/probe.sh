@@ -65,6 +65,10 @@ TOKEN="$(curl -sS -X POST "http://127.0.0.1:$PORT/v1/devices" -d "{\"invite\":\"
 AUTH="Authorization: Bearer $TOKEN"
 curl -sS -H "$AUTH" "http://127.0.0.1:$PORT/v1/shares/doku/changes?since=0" | grep -q '"a.txt"' && ok "vorhandene Datei erkannt" || fail "a.txt nicht erkannt"
 [ "$(http -X PUT -H "$AUTH" --data 'neu' "http://127.0.0.1:$PORT/v1/shares/doku/files/ordner/b.txt")" = 200 ] && ok "Hochladen" || fail "Hochladen"
+# Push (SSE): sofort der aktuelle Stand, und ohne Anmeldung kein Zugriff
+ev="$(curl -sS -N -m 3 -H "$AUTH" "http://127.0.0.1:$PORT/v1/shares/doku/events" 2>/dev/null | head -1)"
+echo "$ev" | grep -q '^data: {"seq":[0-9]*}' && ok "Push-Endpunkt liefert den Stand" || fail "Push-Endpunkt: '$ev'"
+[ "$(http "http://127.0.0.1:$PORT/v1/shares/doku/events")" = 401 ] && ok "Push-Endpunkt verlangt Anmeldung" || fail "Push ohne Anmeldung"
 docker exec probe-embedded stat -c %u:%g /shares/doku/ordner/b.txt | grep -qx '99:100' && ok "neue Datei gehört 99:100" || fail "Besitzer der neuen Datei"
 
 # Prozesse und Erreichbarkeit
