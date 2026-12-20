@@ -28,6 +28,9 @@ import Foundation
     @Test func quietFolderGivesNoEvent() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sd-w-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Die Anlage des Ordners selbst darf nicht als Ereignis ankommen: auf langsamen Rechnern (CI) liefert
+        // das Dateisystem sie sonst noch nach dem Start des Beobachters aus.
+        try await Task.sleep(for: .seconds(1.5))
         let w = try #require(FolderWatcher(folder: dir, latency: 0.2))
         #expect(await gotEvent(w, within: 1.5) == false)
         w.stop()
