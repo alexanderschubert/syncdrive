@@ -1,0 +1,53 @@
+# Xcode-Projekt der iOS-App. Erzeugen: ./scripts/make-xcodeproj.sh  (benötigt xcodegen)
+# Die Quellen liegen in Sources/SyncDriveiOS, die gemeinsame Logik im Swift-Paket im Hauptordner (SyncCore).
+name: SyncDrive
+options:
+  bundleIdPrefix: de.alexanderschubert
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Zum Ausprobieren auf einem echten iPhone: in Xcode unter "Signing & Capabilities" das eigene Team wählen.
+    CODE_SIGN_STYLE: Automatic
+packages:
+  SyncDriveKit:
+    path: ..
+targets:
+  SyncDrive:
+    type: application
+    platform: iOS
+    sources:
+      - path: ../Sources/SyncDriveiOS
+    dependencies:
+      - package: SyncDriveKit
+        product: SyncCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.alexanderschubert.syncdrive.ios
+        PRODUCT_NAME: SyncDrive
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ENABLE_PREVIEWS: YES
+        GENERATE_INFOPLIST_FILE: NO
+    info:
+      path: SyncDrive-Info.plist
+      properties:
+        CFBundleDisplayName: SyncDrive
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSLocalNetworkUsageDescription: SyncDrive verbindet sich mit deinem Unraid-Server im lokalen Netz.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+schemes:
+  SyncDrive:
+    build:
+      targets:
+        SyncDrive: all
+    run:
+      config: Debug

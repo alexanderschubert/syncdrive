@@ -34,6 +34,19 @@ swift test                                   # Sync-Planer, Engine, SQLite-Speic
 docker build -t syncdrive-server:probe server
 ./server/test/probe.sh syncdrive-server:probe   # Image: Start, Neustart, Sicherung, Aktualisierung 18 → 19
 ./scripts/make-app.sh                        # Mac-App nach build/SyncDrive.app
+./scripts/make-ios-sim-app.sh                # iOS-App nur für den Simulator (ohne Xcode-Projekt)
+./scripts/make-xcodeproj.sh                  # Xcode-Projekt für die iOS-App (brew install xcodegen)
+```
+
+## iOS-App
+
+Die Quellen liegen in `Sources/SyncDriveiOS`, die gemeinsame Logik in `SyncCore`. `ios/project.yml` beschreibt das Xcode-Projekt;
+`./scripts/make-xcodeproj.sh` erzeugt daraus `ios/SyncDrive.xcodeproj` (nicht eingecheckt). Zum Starten auf einem iPhone:
+`open ios/SyncDrive.xcodeproj`, unter „Signing & Capabilities“ das eigene Team wählen, Gerät auswählen, Start. Für den Simulator:
+
+```bash
+xcodebuild -project ios/SyncDrive.xcodeproj -scheme SyncDrive -destination 'platform=iOS Simulator,name=iPhone 17' \
+  -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO build
 ```
 
 ## Datenbank
