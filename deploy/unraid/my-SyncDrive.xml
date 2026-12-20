@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<!--
+  SyncDrive als Unraid-Vorlage: EIN Container mit dem Server und eingebauter PostgreSQL.
+  Binde unter "Freigabe" die Ordner ein, die synchronisiert werden sollen. Jeder Ordner unter /shares
+  ist eine Freigabe in der Mac-App. Weitere Freigaben: "Weiteren Pfad hinzufügen" mit Ziel /shares/<name>.
+  Wer lieber eine vorhandene PostgreSQL nutzt, trägt unter "Erweitert" deren Adresse ein (zwei Container).
+-->
+<Container version="2">
+  <Name>SyncDrive</Name>
+  <Repository>ghcr.io/alexanderschubert/syncdrive:latest</Repository>
+  <Registry>https://github.com/alexanderschubert/syncdrive/pkgs/container/syncdrive</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/alexanderschubert/syncdrive</Support>
+  <Project>https://github.com/alexanderschubert/syncdrive</Project>
+  <Overview>SyncDrive: Ordner-Sync zwischen Mac und Unraid, ähnlich Synology Drive. Der Server liest deine Freigaben direkt aus dem Dateisystem (keine eigenen Formate); Datenbank eingebaut. Dazu gehört eine Mac-App.</Overview>
+  <Category>Productivity: Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8080]/healthz</WebUI>
+  <TemplateURL/>
+  <Icon>https://raw.githubusercontent.com/alexanderschubert/syncdrive/main/docs/logo.svg</Icon>
+  <ExtraParams/>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="Port" Target="8080" Default="8080" Mode="tcp" Description="Port im LAN. Die Mac-App verbindet sich mit http://Unraid-Adresse:Port." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="Daten (appdata)" Target="/data" Default="/mnt/user/appdata/syncdrive" Mode="rw" Description="Einladungscode und eingebaute Datenbank. In die Sicherung von appdata aufnehmen, am besten auf der Cache-Platte." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/syncdrive</Config>
+  <Config Name="Freigabe 1" Target="/shares/dokumente" Default="/mnt/user/dokumente" Mode="rw" Description="Ein Ordner deines Unraid, der synchronisiert wird. Der Name hinter /shares/ ist der Name der Freigabe in der Mac-App." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/dokumente</Config>
+  <Config Name="Einladungscode" Target="SD_INVITE" Default="" Mode="" Description="Leer lassen: wird beim ersten Start erzeugt und steht im Log des Containers (und in /data/.invite). Wird in der Mac-App beim Verbinden eingegeben." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Benutzer-ID" Target="PUID" Default="99" Mode="" Description="Dateien in den Freigaben gehören dieser ID. Unraid: 99 (nobody)." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="Gruppen-ID" Target="PGID" Default="100" Mode="" Description="Unraid: 100 (users)." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="Zeitzone" Target="TZ" Default="Europe/Berlin" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">Europe/Berlin</Config>
+  <Config Name="Vorhandene PostgreSQL: Host" Target="DB_HOST" Default="" Mode="" Description="NUR für eine vorhandene PostgreSQL (zweiter Container/anderer Rechner): IP oder Hostname. Leer lassen = eingebaute Datenbank." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Vorhandene PostgreSQL: Port" Target="DB_PORT" Default="5432" Mode="" Description="Port der vorhandenen Instanz (nur mit Host)." Type="Variable" Display="advanced" Required="false" Mask="false">5432</Config>
+  <Config Name="Vorhandene PostgreSQL: Datenbank" Target="DB_DATABASE" Default="syncdrive" Mode="" Description="Eigene Datenbank nur für SyncDrive." Type="Variable" Display="advanced" Required="false" Mask="false">syncdrive</Config>
+  <Config Name="Vorhandene PostgreSQL: Benutzer" Target="DB_USERNAME" Default="syncdrive" Mode="" Description="Eigener Benutzer mit Rechten nur auf diese Datenbank." Type="Variable" Display="advanced" Required="false" Mask="false">syncdrive</Config>
+  <Config Name="Vorhandene PostgreSQL: Passwort" Target="DB_PASSWORD" Default="" Mode="" Description="Passwort des Datenbank-Benutzers (nur mit Host)." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="Vorhandene PostgreSQL: SSL" Target="DB_SSLMODE" Default="prefer" Mode="" Description="disable, prefer oder require (nur mit Host)." Type="Variable" Display="advanced" Required="false" Mask="false">prefer</Config>
+</Container>

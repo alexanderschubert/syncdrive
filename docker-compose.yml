@@ -1,0 +1,17 @@
+# SyncDrive-Server als ein Container mit eingebauter PostgreSQL.
+# Test-Stack auf dem NAS: SYNCDRIVE_IMAGE=ghcr.io/alexanderschubert/syncdrive:dev docker compose up -d
+services:
+  syncdrive:
+    image: ${SYNCDRIVE_IMAGE:-ghcr.io/alexanderschubert/syncdrive:latest}
+    container_name: syncdrive
+    restart: unless-stopped
+    ports:
+      - "${SYNCDRIVE_PORT:-8080}:8080"
+    environment:
+      PUID: "99"
+      PGID: "100"
+      TZ: Europe/Berlin
+      # SD_INVITE: leer lassen = wird erzeugt (steht im Log und in /data/.invite)
+    volumes:
+      - ./data:/data
+      - /mnt/user/dokumente:/shares/dokumente

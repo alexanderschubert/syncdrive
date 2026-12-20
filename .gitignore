@@ -4,3 +4,11 @@
 *.xcuserstate
 xcuserdata/
 DerivedData/
+server/syncdrive-server
+build/
+server/syncdrive-server
+backups/
+.build-ios/
+ios/SyncDrive.xcodeproj/
+ios/SyncDrive-Info.plist
+ios/build/
