@@ -35,7 +35,7 @@ public actor SyncEngine {
     public init(
         root: URL, remote: RemoteStore, base: BaseStore, mode: SyncMode = .twoWay,
         scanner: LocalScanner = LocalScanner(), deleteLimit: Int = 50,
-        trash: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) },
+        trash: @escaping @Sendable (URL) throws -> Void = SyncEngine.defaultTrash,
         now: @escaping @Sendable () -> Date = { Date() },
         fullEvery: TimeInterval = 3600
     ) {
@@ -43,6 +43,15 @@ public actor SyncEngine {
         self.root = root.realPath; self.remote = remote; self.base = base
         self.mode = mode; self.scanner = scanner; self.deleteLimit = deleteLimit
         self.trash = trash; self.now = now
+    }
+
+    /// Mac: in den Papierkorb. iOS hat keinen Papierkorb für Apps: dort wird gelöscht.
+    public static let defaultTrash: @Sendable (URL) throws -> Void = { url in
+        #if os(macOS)
+        try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        #else
+        try FileManager.default.removeItem(at: url)
+        #endif
     }
 
     private func url(_ p: String) -> URL { root.appendingPathComponent(p) }

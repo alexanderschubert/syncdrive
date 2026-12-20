@@ -1,5 +1,4 @@
 import Foundation
-import Security
 import SyncCore
 
 struct SyncTaskConfig: Codable, Identifiable, Hashable {
@@ -30,24 +29,6 @@ enum Paths {
     static var conflicts: URL { support.appendingPathComponent("conflicts.json") }
     static func base(_ id: UUID) -> URL { support.appendingPathComponent("base-\(id.uuidString).sqlite") }
     static func legacyBase(_ id: UUID) -> URL { support.appendingPathComponent("base-\(id.uuidString).json") }
-}
-
-enum Keychain {
-    private static func query(_ account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "SyncDrive", kSecAttrAccount as String: account]
-    }
-    static func save(_ token: String, account: String) {
-        SecItemDelete(query(account) as CFDictionary)
-        var q = query(account); q[kSecValueData as String] = Data(token.utf8)
-        SecItemAdd(q as CFDictionary, nil)
-    }
-    static func load(account: String) -> String? {
-        var q = query(account); q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
-        return String(data: d, encoding: .utf8)
-    }
-    static func delete(account: String) { SecItemDelete(query(account) as CFDictionary) }
 }
 
 /// Öffnet den SQLite-Speicher einer Aufgabe und übernimmt dabei einmalig den alten JSON-Stand.

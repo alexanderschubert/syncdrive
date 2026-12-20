@@ -8,3 +8,4 @@ server/syncdrive-server
 build/
 server/syncdrive-server
 backups/
+.build-ios/
