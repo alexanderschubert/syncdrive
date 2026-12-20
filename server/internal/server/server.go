@@ -35,13 +35,14 @@ type Server struct {
 	cfg    Config
 	store  Store
 	shares map[string]*share
+	hub    *hub
 }
 
 func New(cfg Config) (*Server, error) {
 	if cfg.Store == nil {
 		cfg.Store = NewMemStore()
 	}
-	s := &Server{cfg: cfg, store: cfg.Store, shares: map[string]*share{}}
+	s := &Server{cfg: cfg, store: cfg.Store, shares: map[string]*share{}, hub: newHub()}
 	for name, root := range cfg.Shares {
 		sh := &share{name: name, root: root}
 		if err := s.reconcile(context.Background(), sh); err != nil {
@@ -124,6 +125,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/devices", s.register)
 	mux.HandleFunc("GET /v1/shares", s.auth(s.listShares))
 	mux.HandleFunc("GET /v1/shares/{id}/changes", s.auth(s.changes))
+	mux.HandleFunc("GET /v1/shares/{id}/events", s.auth(s.events))
 	mux.HandleFunc("GET /v1/shares/{id}/files/{path...}", s.auth(s.getFile))
 	mux.HandleFunc("PUT /v1/shares/{id}/files/{path...}", s.auth(s.putFile))
 	mux.HandleFunc("DELETE /v1/shares/{id}/files/{path...}", s.auth(s.deleteFile))
@@ -286,6 +288,7 @@ func (s *Server) putFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Datenbankfehler", http.StatusInternalServerError)
 		return
 	}
+	s.hub.notify(sh.name, c.Seq)
 	writeJSON(w, c)
 }
 
@@ -311,6 +314,7 @@ func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Datenbankfehler", http.StatusInternalServerError)
 		return
 	}
+	s.hub.notify(sh.name, c.Seq)
 	writeJSON(w, c)
 }
 

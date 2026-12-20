@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func setup(t *testing.T) (*httptest.Server, string, string) {
@@ -169,5 +170,51 @@ func TestHealthz(t *testing.T) {
 	res, err := http.Get(ts.URL + "/healthz")
 	if err != nil || res.StatusCode != 200 {
 		t.Fatalf("healthz: %v %v", err, res)
+	}
+}
+
+func TestEventsPushOnUpload(t *testing.T) {
+	ts, tok, _ := setup(t)
+	req, _ := http.NewRequest("GET", ts.URL+"/v1/shares/doku/events", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("events: %v %v", err, res)
+	}
+	defer res.Body.Close()
+	lines := make(chan string, 8)
+	go func() {
+		buf := make([]byte, 256)
+		for {
+			n, err := res.Body.Read(buf)
+			if n > 0 {
+				lines <- string(buf[:n])
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	first := <-lines
+	if !strings.Contains(first, `"seq":1`) { // alt.txt aus setup()
+		t.Fatalf("Startstand: %q", first)
+	}
+	if r := do(t, "PUT", ts.URL+"/v1/shares/doku/files/neu.txt", tok, "x"); r.StatusCode != 200 {
+		t.Fatalf("PUT %d", r.StatusCode)
+	}
+	select {
+	case got := <-lines:
+		if !strings.Contains(got, `"seq":2`) {
+			t.Fatalf("Ereignis: %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("kein Ereignis nach dem Hochladen")
+	}
+}
+
+func TestEventsRequireAuth(t *testing.T) {
+	ts, _, _ := setup(t)
+	if r := do(t, "GET", ts.URL+"/v1/shares/doku/events", "", ""); r.StatusCode != 401 {
+		t.Fatalf("Status %d", r.StatusCode)
 	}
 }

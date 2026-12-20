@@ -77,6 +77,34 @@ public struct HTTPRemote: RemoteStore {
         return FileState(hash: c.hash ?? "", size: c.size ?? 0)
     }
 
+    /// Push vom Server (Server-Sent Events): liefert die aktuelle Änderungsnummer sofort beim Verbinden
+    /// und danach bei jeder Änderung. Bricht die Verbindung ab, endet der Strom mit einem Fehler;
+    /// der Aufrufer verbindet sich nach einer Pause neu.
+    public func events() -> AsyncThrowingStream<Int64, Error> {
+        AsyncThrowingStream { cont in
+            let task = Task {
+                do {
+                    var req = request("/v1/shares/\(share)/events")
+                    req.timeoutInterval = 120 // der Server schickt alle 25 s ein Lebenszeichen
+                    req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                    let (bytes, resp) = try await session.bytes(for: req)
+                    try Self.check(resp)
+                    for try await line in bytes.lines where line.hasPrefix("data:") {
+                        let json = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                        if let d = json.data(using: .utf8),
+                           let o = try? JSONDecoder().decode([String: Int64].self, from: d), let seq = o["seq"] {
+                            cont.yield(seq)
+                        }
+                    }
+                    cont.finish()
+                } catch {
+                    cont.finish(throwing: error)
+                }
+            }
+            cont.onTermination = { _ in task.cancel() }
+        }
+    }
+
     public func delete(_ path: String) async throws {
         let (_, resp) = try await session.data(for: request(filePath(path), method: "DELETE"))
         try Self.check(resp)

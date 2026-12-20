@@ -47,11 +47,20 @@ final class AppModel {
 
     @ObservationIgnored private var token = ""
     @ObservationIgnored private var running: Set<UUID> = []
+    @ObservationIgnored private var scheduled: Set<UUID> = []
+    @ObservationIgnored private var rerun: Set<UUID> = []
+    @ObservationIgnored private var watchers: [UUID: [Task<Void, Never>]] = [:]
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private let demo = ProcessInfo.processInfo.environment["SD_DEMO"] != nil
 
     var interval: Int { UserDefaults.standard.object(forKey: "interval") as? Int ?? 60 }
     var deleteLimit: Int { UserDefaults.standard.object(forKey: "deleteLimit") as? Int ?? 50 }
+
+    /// Ablaufprotokoll auf stderr, nur mit SD_DEBUG=1 (für Tests und Fehlersuche).
+    @ObservationIgnored private let debug = ProcessInfo.processInfo.environment["SD_DEBUG"] != nil
+    private func dlog(_ s: @autoclosure () -> String) {
+        if debug { FileHandle.standardError.write(Data("[SyncDrive] \(s())\n".utf8)) }
+    }
 
     init() {
         if demo { loadDemo(); return }
@@ -61,10 +70,17 @@ final class AppModel {
         if let d = try? Data(contentsOf: Paths.conflicts), let c = try? JSONDecoder().decode([ConflictEntry].self, from: d) {
             conflicts = c
         }
-        if !serverURL.isEmpty, let t = Keychain.load(account: serverURL) { token = t; connected = true }
+        // Nur im Testbetrieb (eigener SD_SUPPORT_DIR): Token aus SD_TOKEN, ohne den Schlüsselbund zu berühren.
+        let env = ProcessInfo.processInfo.environment
+        if env["SD_SUPPORT_DIR"] != nil, let t = env["SD_TOKEN"], !serverURL.isEmpty {
+            token = t; connected = true
+        } else if !serverURL.isEmpty, let t = Keychain.load(account: serverURL) { token = t; connected = true }
+        dlog("init: verbunden=\(connected), Server=\(serverURL), Aufgaben=\(tasks.count)")
         startLoop()
+        startAllWatching()
         Task { await refreshShares() }
     }
+
 
     // MARK: Zusammenfassung
 
@@ -88,7 +104,7 @@ final class AppModel {
             guard !t.isEmpty else { throw SyncError.http(0) }
             Keychain.save(t, account: u.absoluteString)
             serverURL = u.absoluteString; token = t; connected = true
-            save(); await refreshShares(); startLoop()
+            save(); await refreshShares(); startLoop(); startAllWatching()
         } catch SyncError.http(403) {
             lastError = "Der Einladungscode stimmt nicht."
         } catch {
@@ -98,6 +114,7 @@ final class AppModel {
 
     func disconnect() {
         Keychain.delete(account: serverURL)
+        stopAllWatching()
         token = ""; connected = false; availableShares = []
     }
 
@@ -108,8 +125,9 @@ final class AppModel {
 
     // MARK: Aufgaben
 
-    func add(_ t: SyncTaskConfig) { tasks.append(t); save(); Task { await sync(t) } }
+    func add(_ t: SyncTaskConfig) { tasks.append(t); save(); startWatching(t); Task { await sync(t) } }
     func remove(_ t: SyncTaskConfig) {
+        stopWatching(t.id)
         tasks.removeAll { $0.id == t.id }; status[t.id] = nil
         for ext in ["sqlite", "sqlite-wal", "sqlite-shm"] {
             try? FileManager.default.removeItem(at: Paths.base(t.id).deletingPathExtension().appendingPathExtension(ext))
@@ -128,12 +146,64 @@ final class AppModel {
         try? JSONEncoder().encode(conflicts).write(to: Paths.conflicts, options: .atomic)
     }
 
+    // MARK: Echtzeit: Änderungen am Mac (FSEvents) und Push vom Server (SSE)
+
+    func startAllWatching() { for t in tasks { startWatching(t) } }
+    func stopAllWatching() { for t in tasks { stopWatching(t.id) } }
+
+    func stopWatching(_ id: UUID) {
+        watchers[id]?.forEach { $0.cancel() }
+        watchers[id] = nil
+    }
+
+    func startWatching(_ t: SyncTaskConfig) {
+        stopWatching(t.id)
+        guard !demo, connected, let base = URL(string: serverURL) else { return }
+        var jobs: [Task<Void, Never>] = []
+
+        let folder = URL(fileURLWithPath: (t.folder as NSString).expandingTildeInPath)
+        if let w = FolderWatcher(folder: folder, latency: 1.5) {
+            jobs.append(Task { [weak self] in
+                for await _ in w.events { self?.trigger(t.id) }
+            })
+            jobs.append(Task { await withTaskCancellationHandler { try? await Task.sleep(for: .seconds(86_400 * 365)) } onCancel: { w.stop() } })
+        }
+
+        // Push vom Server: bei Abbruch nach einer Pause neu verbinden
+        jobs.append(Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let remote = HTTPRemote(baseURL: base, share: t.share, token: self.token)
+                do { for try await _ in remote.events() { self.trigger(t.id) } } catch { /* Verbindung weg: neu versuchen */ }
+                try? await Task.sleep(for: .seconds(10))
+            }
+        })
+        watchers[t.id] = jobs
+    }
+
+    /// Ein Ereignis löst nach kurzer Wartezeit einen Abgleich aus; mehrere Ereignisse zählen als eines.
+    /// Kommt eines während eines laufenden Abgleichs, folgt danach genau ein weiterer.
+    func trigger(_ id: UUID) {
+        dlog("Ereignis für \(id)")
+        guard connected, !paused, tasks.contains(where: { $0.id == id }), !scheduled.contains(id) else { return }
+        scheduled.insert(id)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self else { return }
+            self.scheduled.remove(id)
+            guard let t = self.tasks.first(where: { $0.id == id }) else { return }
+            if self.running.contains(id) { self.rerun.insert(id) } else { await self.sync(t) }
+        }
+    }
+
     // MARK: Sync
 
     func startLoop() {
         loop?.cancel()
         guard !demo else { return }
+        dlog("Schleife startet")
         loop = Task { [weak self] in
+            self?.dlog("Schleife: erster Abgleich, self=\(self == nil ? "weg" : "da")")
             await self?.syncAll()
             while !Task.isCancelled {
                 let secs = self?.interval ?? 60
@@ -184,6 +254,10 @@ final class AppModel {
             note(t, "Fehler: \(error.localizedDescription)", error: true)
         }
         status[t.id] = st
+        if rerun.remove(t.id) != nil {
+            running.remove(t.id)
+            await sync(t)
+        }
     }
 
     private func summary(_ r: SyncReport) -> String {

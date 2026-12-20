@@ -19,7 +19,10 @@ struct StoredConfig: Codable {
 
 enum Paths {
     static var support: URL {
-        let u = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SyncDrive")
+        // SD_SUPPORT_DIR: eigener Ordner für Tests, damit die echte Konfiguration unberührt bleibt
+        let base = ProcessInfo.processInfo.environment["SD_SUPPORT_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SyncDrive")
+        let u = base
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
         return u
     }
