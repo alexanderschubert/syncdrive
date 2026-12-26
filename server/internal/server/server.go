@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path"
@@ -63,9 +64,34 @@ func (s *Server) reconcile(ctx context.Context, sh *share) error {
 	if err != nil {
 		return err
 	}
+	// Unlesbares (z. B. ein Ordner eines anderen Benutzers) wird übersprungen, nicht zum Abbruch.
+	// Wichtig: Was nur nicht lesbar ist, darf nie als gelöscht gelten – sonst löschen die Geräte ihre Kopien.
+	skipped := 0
+	skip := func(rel string, err error) {
+		skipped++
+		if skipped <= 20 {
+			log.Printf("Freigabe %s: übersprungen: %s (%v)", sh.name, rel, err)
+		}
+		delete(known, rel)
+		for p := range known {
+			if strings.HasPrefix(p, rel+"/") {
+				delete(known, p)
+			}
+		}
+	}
+	log.Printf("Freigabe %s: lese Dateien …", sh.name)
 	err = filepath.WalkDir(sh.root, func(p string, d fs.DirEntry, err error) error {
+		rel, _ := filepath.Rel(sh.root, p)
+		rel = filepath.ToSlash(rel)
 		if err != nil {
-			return err
+			if p == sh.root {
+				return err // ohne die Freigabe selbst geht nichts
+			}
+			skip(rel, err)
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		if d.IsDir() {
 			if d.Name() == trashDir {
@@ -76,11 +102,10 @@ func (s *Server) reconcile(ctx context.Context, sh *share) error {
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		rel, _ := filepath.Rel(sh.root, p)
-		rel = filepath.ToSlash(rel)
 		st, err := d.Info()
 		if err != nil {
-			return err
+			skip(rel, err)
+			return nil
 		}
 		k, ok := known[rel]
 		delete(known, rel)
@@ -89,7 +114,8 @@ func (s *Server) reconcile(ctx context.Context, sh *share) error {
 		}
 		h, size, err := hashFile(p)
 		if err != nil {
-			return err
+			skip(rel, err)
+			return nil
 		}
 		if ok && k.Hash == h {
 			return nil
@@ -99,6 +125,9 @@ func (s *Server) reconcile(ctx context.Context, sh *share) error {
 	})
 	if err != nil {
 		return err
+	}
+	if skipped > 0 {
+		log.Printf("Freigabe %s: %d Einträge sind nicht lesbar und werden nicht synchronisiert", sh.name, skipped)
 	}
 	for p := range known { // in der Datenbank, aber nicht mehr auf der Platte
 		if _, err := s.store.Record(ctx, sh.name, File{Path: p, Deleted: true}); err != nil {
@@ -277,6 +306,11 @@ func (s *Server) putFile(w http.ResponseWriter, r *http.Request) {
 	}
 	cur, _, err := hashFile(abs)
 	exists := err == nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// Es gibt dort etwas, das der Server nicht lesen darf: nie überschreiben
+		http.Error(w, "Am Ziel liegt etwas, das der Server nicht lesen darf", http.StatusForbidden)
+		return
+	}
 	if im := r.Header.Get("If-Match"); im != "" {
 		if (im == "none" && exists) || (im != "none" && (!exists || im != cur)) {
 			http.Error(w, "Datei wurde inzwischen geändert", http.StatusPreconditionFailed)
