@@ -44,6 +44,8 @@ final class AppModel {
     var connected = false
     var paused = false
     var lastError: String?
+    /// Zustand der Ansicht „Dateien“
+    let browser = FileBrowser()
 
     @ObservationIgnored private var token = ""
     @ObservationIgnored private var running: Set<UUID> = []
@@ -62,7 +64,14 @@ final class AppModel {
         if debug { FileHandle.standardError.write(Data("[SyncDrive] \(s())\n".utf8)) }
     }
 
+    /// Verbindung zu einer Freigabe (nil, solange nicht verbunden)
+    func remote(share: String) -> HTTPRemote? {
+        guard connected, let u = URL(string: serverURL) else { return nil }
+        return HTTPRemote(baseURL: u, share: share, token: token)
+    }
+
     init() {
+        browser.remoteFor = { [weak self] in self?.remote(share: $0) }
         if demo { loadDemo(); return }
         if let d = try? Data(contentsOf: Paths.config), let c = try? JSONDecoder().decode(StoredConfig.self, from: d) {
             serverURL = c.serverURL; deviceName = c.deviceName; tasks = c.tasks
@@ -306,6 +315,7 @@ final class AppModel {
                   c.id: TaskStatus(state: .conflict(1), lastSync: now.addingTimeInterval(-60), detail: "1 Konflikt"),
                   d.id: TaskStatus(state: .ok, lastSync: now.addingTimeInterval(-900), detail: "Aktuell")]
         availableShares = ["backup", "dokumente", "fotos", "projekte"]
+        browser.loadDemo(share: "dokumente")
         conflicts = [ConflictEntry(date: now.addingTimeInterval(-60), task: "Projekte",
                                    original: URL(fileURLWithPath: "/Users/demo/Developer/Sync/Budget 2027.numbers"),
                                    copy: URL(fileURLWithPath: "/Users/demo/Developer/Sync/Budget 2027 (Konflikt Mac, 2026-12-19).numbers"))]

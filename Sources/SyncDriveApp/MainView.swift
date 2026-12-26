@@ -1,17 +1,28 @@
 import SwiftUI
 import SyncCore
 
-enum Pane: Hashable { case tasks, activity, conflicts, settings }
+enum Pane: Hashable { case tasks, activity, conflicts, settings, files(String) }
 
 struct MainView: View {
     @Environment(AppModel.self) private var model
     @State private var pane: Pane = ProcessInfo.processInfo.environment["SD_PANE"].flatMap {
-        ["tasks": Pane.tasks, "activity": .activity, "conflicts": .conflicts, "settings": .settings][$0]
+        ["tasks": Pane.tasks, "activity": .activity, "conflicts": .conflicts, "settings": .settings, "files": .files("dokumente")][$0]
     } ?? .tasks
+
+    @ObservedObject private var filesMenu = FilesMenuState.shared
+
+    private func isFiles(_ p: Pane) -> Bool { if case .files = p { return true } else { return false } }
 
     var body: some View {
         NavigationSplitView {
             List(selection: $pane) {
+                if model.connected && !model.availableShares.isEmpty {
+                    Section("Dateien") {
+                        ForEach(model.availableShares, id: \.self) { name in
+                            Label(name, systemImage: "externaldrive").tag(Pane.files(name))
+                        }
+                    }
+                }
                 Section("Synchronisierung") {
                     Label("Sync-Aufgaben", systemImage: "arrow.triangle.2.circlepath").tag(Pane.tasks)
                     Label("Aktivität", systemImage: "list.bullet.rectangle").tag(Pane.activity)
@@ -23,12 +34,17 @@ struct MainView: View {
                 }
             }
             .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
+            .onAppear { filesMenu.active = isFiles(pane) }
+            .onChange(of: pane) { filesMenu.active = isFiles(pane) }
+            .task { await model.refreshShares() }
         } detail: {
             switch pane {
             case .tasks: TasksView()
             case .activity: ActivityView()
             case .conflicts: ConflictsView()
             case .settings: SettingsView()
+            case .files(let share):
+                if model.connected { FilesView(share: share).id(share) } else { TasksView() }
             }
         }
     }

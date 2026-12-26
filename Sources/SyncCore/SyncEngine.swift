@@ -19,6 +19,7 @@ public enum SyncError: Error, Equatable {
     case hashMismatch(String)
     case http(Int)
     case preconditionFailed
+    case alreadyExists
 }
 
 public actor SyncEngine {

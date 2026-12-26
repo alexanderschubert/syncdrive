@@ -129,6 +129,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/shares/{id}/files/{path...}", s.auth(s.getFile))
 	mux.HandleFunc("PUT /v1/shares/{id}/files/{path...}", s.auth(s.putFile))
 	mux.HandleFunc("DELETE /v1/shares/{id}/files/{path...}", s.auth(s.deleteFile))
+	// Dateimanager
+	mux.HandleFunc("GET /v1/shares/{id}/list", s.auth(s.listDir))
+	mux.HandleFunc("POST /v1/shares/{id}/folders/{path...}", s.auth(s.makeFolder))
+	mux.HandleFunc("POST /v1/shares/{id}/move", s.auth(s.move))
+	mux.HandleFunc("POST /v1/shares/{id}/restore", s.auth(s.restore))
 	return mux
 }
 
@@ -207,7 +212,29 @@ func (sh *share) resolve(rel string) (clean, abs string, err error) {
 	if strings.HasPrefix(clean, trashDir) {
 		return "", "", errBadPath
 	}
-	return clean, filepath.Join(sh.root, filepath.FromSlash(clean)), nil
+	abs = filepath.Join(sh.root, filepath.FromSlash(clean))
+	if !sh.inside(abs) {
+		return "", "", errBadPath
+	}
+	return clean, abs, nil
+}
+
+// inside prüft, dass auch nach dem Auflösen symbolischer Links nichts außerhalb der Freigabe erreicht wird.
+// Für noch nicht vorhandene Pfade zählt der nächste vorhandene Ordner darüber.
+func (sh *share) inside(abs string) bool {
+	root, err := filepath.EvalSymlinks(sh.root)
+	if err != nil {
+		return false
+	}
+	for p := abs; ; p = filepath.Dir(p) {
+		real, err := filepath.EvalSymlinks(p)
+		if err == nil {
+			return real == root || strings.HasPrefix(real, root+string(filepath.Separator))
+		}
+		if _, lerr := os.Lstat(p); lerr == nil || p == filepath.Dir(p) {
+			return false // ein Link ins Leere, oder oberhalb ist nichts mehr
+		}
+	}
 }
 
 func (s *Server) lookup(w http.ResponseWriter, r *http.Request) (*share, string, string, bool) {
@@ -292,30 +319,45 @@ func (s *Server) putFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, c)
 }
 
+// deleteFile verschiebt eine Datei oder einen ganzen Ordner in den Papierkorb der Freigabe.
 func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request) {
 	sh, clean, abs, ok := s.lookup(w, r)
 	if !ok {
 		return
 	}
-	if _, err := os.Stat(abs); err != nil {
+	if _, err := os.Lstat(abs); err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	dest := filepath.Join(sh.root, trashDir, time.Now().UTC().Format("20060102T150405.000"), filepath.FromSlash(clean))
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err == nil {
-		err = os.Rename(abs, dest)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-	}
-	c, err := s.store.Record(r.Context(), sh.name, File{Path: clean, Deleted: true})
+	// Erst festhalten, welche Dateien betroffen sind: nach dem Verschieben sind sie nicht mehr dort.
+	files, err := filesUnder(abs, clean)
 	if err != nil {
-		http.Error(w, "Datenbankfehler", http.StatusInternalServerError)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.hub.notify(sh.name, c.Seq)
-	writeJSON(w, c)
+	stamp := time.Now().UTC().Format("20060102T150405.000000000")
+	dest := filepath.Join(sh.root, trashDir, stamp, filepath.FromSlash(clean))
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := os.Rename(abs, dest); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	var last Change
+	for _, f := range files {
+		c, err := s.store.Record(r.Context(), sh.name, File{Path: f, Deleted: true})
+		if err != nil {
+			http.Error(w, "Datenbankfehler", http.StatusInternalServerError)
+			return
+		}
+		last = c
+	}
+	if len(files) > 0 {
+		s.hub.notify(sh.name, last.Seq)
+	}
+	writeJSON(w, map[string]any{"seq": last.Seq, "path": clean, "deleted": true, "trash": stamp})
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
