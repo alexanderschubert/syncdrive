@@ -7,7 +7,7 @@ Ordner-Sync zwischen Mac und Unraid, ähnlich Synology Drive. Der Server liest d
 |---|---|---|
 | Server (Go, ein Container mit PostgreSQL 19) | `server/` | Image gebaut und mit `server/test/probe.sh` geprüft |
 | Sync-Logik (Planer, Engine, SQLite-Stand, HTTP-Client) | `Sources/SyncCore` | getestet (`swift test`) |
-| Mac-App (SwiftUI, Menüleiste und Hauptfenster) | `Sources/SyncDriveApp` | läuft, Echtzeit-Sync (FSEvents und Push) |
+| Mac-App (SwiftUI, Menüleiste und Hauptfenster) | `Sources/SyncDriveApp` | läuft, Echtzeit-Sync (FSEvents und Push), integrierter Dateimanager |
 | iPhone-App (Dateibrowser, Vorschau, Offline) | `Sources/SyncDriveiOS`, `ios/` | läuft im Simulator |
 | Unraid-Vorlage, Compose | `deploy/unraid/`, `docker-compose.yml` | Entwurf |
 

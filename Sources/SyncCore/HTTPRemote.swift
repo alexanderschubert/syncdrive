@@ -31,14 +31,14 @@ public struct HTTPRemote: RemoteStore {
     private struct ChangesResponse: Decodable { var seq: Int64; var changes: [Change] }
     private struct Change: Decodable { var path: String; var hash: String?; var size: Int64?; var deleted: Bool? }
 
-    private func request(_ rel: String, method: String = "GET") -> URLRequest {
+    func request(_ rel: String, method: String = "GET") -> URLRequest {
         var req = URLRequest(url: URL(string: baseURL.absoluteString.trimmingSuffix("/") + rel)!)
         req.httpMethod = method
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return req
     }
 
-    private func filePath(_ p: String) -> String {
+    func filePath(_ p: String) -> String {
         let enc = p.split(separator: "/", omittingEmptySubsequences: false).map {
             String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0)
         }
